@@ -1,97 +1,97 @@
-from fastapi import Depends, HTTPException, status
-from sqlalchemy.orm import Session
-import os 
-from dotenv import load_dotenv
+import os
+from urllib.parse import urlparse
+
 import redis
+from dotenv import load_dotenv
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.orm import Session
 
-from src.use_cases.user_cases import UserUseCases
-from src.infrastructure.database.db_repository import UserRepository, PredictionsRepository
-from src.use_cases.prediction_use_cases import PredictionService
-from src.infrastructure.security.security_repository import SecurityServicesRepo, TokenService
-from src.infrastructure.database.connection import get_db
-from src.infrastructure.celery.celery_app import CeleryServices
-from src.api.routes import oauth2_scheme
-from src.infrastructure.cache.cache import CacheServices
-from src.infrastructure.metrics.metrics import InstrumentedCache, InstrumentedCelery, InstrumentedUserRepo, InstrumentedPredictionRepo
-from src.infrastructure.logs.logging import LokiLogger
 from src.api.schemas import CurrentUser
+from src.domain.interfaces import CacheServiceUsername
+from src.infrastructure.cache.cache import CacheServices
+from src.infrastructure.celery.celery_app import CeleryServices
+from src.infrastructure.database.connection import get_db
+from src.infrastructure.database.db_repository import PredictionsRepository, UserRepository
+from src.infrastructure.logs.logging import StructuredLogger
+from src.infrastructure.metrics.aws_emf import (
+    InstrumentedCache,
+    InstrumentedCelery,
+    InstrumentedPredictionRepo,
+    InstrumentedUserRepo,
+)
+from src.infrastructure.security.security_repository import SecurityServicesRepo, TokenService
+from src.use_cases.prediction_use_cases import PredictionService
+from src.use_cases.user_cases import UserUseCases
 
-
-from fastapi import Request
 
 load_dotenv()
-#deberia hacer un get para todas las variables para poder poner tests
-SECRET_KEY = os.getenv("SECRET_KEY")
 
-REDIS_URL = os.getenv("REDIS_URL")
-#if REDIS_URL is None:
-#    raise ValueError("¡Error crítico! La variable de entorno REDIS_URL no está definida.")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if len(SECRET_KEY.encode("utf-8")) < 32:
+    raise RuntimeError("SECRET_KEY must contain at least 32 bytes")
 
-
-LOKI_URL = os.getenv("LOKI_URL")
+REDIS_URL = os.getenv("REDIS_URL", "")
+if urlparse(REDIS_URL).scheme not in {"redis", "rediss"}:
+    raise RuntimeError("REDIS_URL must use the redis:// or rediss:// scheme")
 
 ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+logger = StructuredLogger()
 
-ACCES_EXPIRE_TIME = 30
 
-TOKEN = str
-
-def get_cache_service():
-    # Aquí creas la conexión real para producción
-    
-    client = redis.from_url(REDIS_URL)
+def get_cache_service() -> CacheServiceUsername:
+    client = redis.from_url(REDIS_URL, decode_responses=True)
     return InstrumentedCache(CacheServices(redis_client=client))
 
-#def get_use_case(db: Session = Depends(get_db)):
-#   return UserUseCases(UserRepository(db=db), SecurityService(), TokenService(SECRET_KEY=SECRET_KEY, algorithm=ALGORITHM, expire_token_time=ACCES_EXPIRE_TIME), CacheServices())
 
 def get_use_case(
     db: Session = Depends(get_db),
-    cache_service: CacheServices = Depends(get_cache_service)
-):
+    cache_service: CacheServiceUsername = Depends(get_cache_service),
+) -> UserUseCases:
     return UserUseCases(
-        InstrumentedUserRepo(UserRepository(db=db)), 
-        SecurityServicesRepo(), 
-        TokenService(SECRET_KEY=SECRET_KEY, algorithm=ALGORITHM, expire_token_time=ACCES_EXPIRE_TIME), 
+        InstrumentedUserRepo(UserRepository(db=db)),
+        SecurityServicesRepo(),
+        TokenService(SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES),
         cache_service,
-        logger = LokiLogger(LOKI_URL)
-        )
+        logger,
+    )
 
-def get_prediction_case(db: Session = Depends(get_db)):
-    return PredictionService(InstrumentedCelery(CeleryServices()),
-                                InstrumentedPredictionRepo(PredictionsRepository(db=db)),
-                                LokiLogger(LOKI_URL))
 
-def get_token_case():
-    return TokenService(SECRET_KEY=SECRET_KEY, algorithm=ALGORITHM, expire_token_time=ACCES_EXPIRE_TIME)
+def get_prediction_case(db: Session = Depends(get_db)) -> PredictionService:
+    return PredictionService(
+        InstrumentedCelery(CeleryServices()),
+        InstrumentedPredictionRepo(PredictionsRepository(db=db)),
+        logger,
+    )
+
+
+def get_token_case() -> TokenService:
+    return TokenService(SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES)
+
 
 def get_current_user(
-    request: Request,
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
-    cache_service: CacheServices = Depends(get_cache_service)
-):
-    # 1. Decodificar token
-    service = TokenService(SECRET_KEY=SECRET_KEY, algorithm=ALGORITHM, expire_token_time=ACCES_EXPIRE_TIME)
-    decode = service.decode_token(token=token)
-    if not decode:
-        raise HTTPException(status_code=401, detail="Token no válido o expirado")
+    cache_service: CacheServiceUsername = Depends(get_cache_service),
+) -> CurrentUser:
+    token_service = get_token_case()
+    username = token_service.decode_token(token)
+    if username is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
-    # 2. Intentar obtener de caché
-    user_data = cache_service.get_username(token=token)
-    
-    # 3. Si no está en caché, buscar en DB
-    if not user_data:
-        repo = InstrumentedUserRepo(UserRepository(db=db))
-        user_db = repo.get_by_username(decode)
-        
-        if not user_db:
-            raise HTTPException(status_code=404, detail="Usuario no encontrado en DB")
-        
-        # Normalizar a dict
-        user_data = {"username": user_db.username, "user_id": user_db.user_id}
-        
-        # Opcional: Volver a guardar en caché aquí
-        # cache_service.set(token, user_data) 
+    user_data = cache_service.get_username(token)
+    if user_data is not None and user_data.get("username") != username:
+        user_data = None
+    if user_data is None:
+        user = InstrumentedUserRepo(UserRepository(db=db)).get_by_username(username)
+        if user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User no longer exists")
+        user_data = {"username": user.username, "user_id": user.id}
 
     return CurrentUser(**user_data)

@@ -3,3 +3,13 @@
 /.env
 src/__pycache__
 .pytest_cache
+.venv/
+venv/
+**/__pycache__/
+*.py[cod]
+*.db
+*.sqlite3
+.coverage
+htmlcov/
+*.log
+*.tmp

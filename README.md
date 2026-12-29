@@ -1,360 +1,99 @@
-# 🚀 ML-via-API
+# ML-via-API
 
-> Production-oriented REST API for ML inference for Machine Learning model inference built with **FastAPI**, following **Clean Architecture**, featuring asynchronous processing, authentication, monitoring, centralized logging, automated testing, and CI/CD.
+A Python 3.12 REST API for authenticated machine-learning predictions. The service uses FastAPI, SQLAlchemy, Alembic, Redis, Celery, and AWS Embedded Metric Format (EMF).
 
-![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-316192?logo=postgresql)
-![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker)
-![Redis](https://img.shields.io/badge/Redis-Enabled-red?logo=redis)
-![Celery](https://img.shields.io/badge/Celery-Async-37814A?logo=celery)
-![Prometheus](https://img.shields.io/badge/Prometheus-Monitoring-E6522C?logo=prometheus)
-![Grafana](https://img.shields.io/badge/Grafana-Dashboard-F46800?logo=grafana)
-![Loki](https://img.shields.io/badge/Loki-Logging-F2C811?logo=grafana)
-![GitHub Actions](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?logo=githubactions)
+## Requirements
 
----
+- Python 3.12
+- PostgreSQL or SQLite
+- Redis for cache and Celery
+- AWS credentials and a CloudWatch log destination for production metrics and logs
+- The model files listed under [Model artifacts](#model-artifacts)
 
-# 📖 Overview
+## Local setup
 
-ML-via-API is a backend application designed to expose Machine Learning models through a REST API while following production-oriented development practices.
+Create a virtual environment and install the pinned dependencies:
 
-Instead of focusing only on serving predictions, the project demonstrates the technologies commonly used in modern backend systems:
-
-- REST API development
-- Authentication with JWT
-- PostgreSQL persistence
-- Asynchronous task processing
-- Monitoring and observability
-- Centralized logging
-- Dockerized deployment
-- Automated testing
-- Continuous Integration
-
-The objective of this project is to showcase backend engineering skills rather than Machine Learning model development itself.
-
----
-
-# ✨ Features
-
-- RESTful API using FastAPI
-- Clean Architecture
-- JWT Authentication
-- PostgreSQL Database
-- SQLAlchemy ORM
-- Alembic Migrations
-- Redis Integration
-- Celery Background Tasks
-- Prometheus Metrics
-- Grafana Dashboards
-- Loki Centralized Logging
-- Docker & Docker Compose
-- Pytest Test Suite
-- GitHub Actions CI Pipeline
-- Environment Variables Configuration
-
----
-
-# 🏗️ Architecture
-
-The project follows the principles of Clean Architecture.
-
-```
-Client
-   │
-   ▼
-FastAPI API
-   │
-   ▼
-Application Layer
-   │
-   ▼
-Domain Layer
-   │
-   ▼
-Infrastructure
-   ├── PostgreSQL
-   ├── Redis
-   ├── Celery
-   └── ML Model
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-Each layer has a single responsibility, making the application easier to maintain, extend and test.
+Set these environment variables before starting the API:
 
----
+| Variable | Required | Description |
+| --- | --- | --- |
+| `SECRET_KEY` | Yes | At least 32 bytes of high-entropy secret material used to sign JWTs. |
+| `REDIS_URL` | Yes | Redis connection URL, for example `redis://localhost:6379/0`. |
+| `DATABASE_URL` | No | SQLAlchemy URL. Defaults to `sqlite:///./local_fallback.db`; use PostgreSQL in production. `DBURL` remains a compatibility alias. |
+| `MODEL_ARTIFACT_SHA256` | For predictions | JSON object mapping each pickle filename to its trusted SHA-256 digest. See [Model artifacts](#model-artifacts). |
 
-# 🛠 Tech Stack
+For local development, copy `.env.example` to `.env` and replace the secret with a private value. The application loads `.env` automatically.
 
-## Backend
+Run Redis locally, set the environment variables, then apply migrations and start the API:
 
-- Python
-- FastAPI
-- SQLAlchemy
-- Alembic
-- Pydantic
+```bash
+alembic upgrade head
+uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+```
 
-## Database
+Start a Celery worker in a second terminal:
 
-- PostgreSQL
+```bash
+celery -A src.infrastructure.celery.celery_app.celery_app worker --loglevel=INFO
+```
 
-## Background Tasks
+API documentation is available at `http://localhost:8000/docs`. The liveness endpoint is `http://localhost:8000/health/live`.
 
-- Celery
-- Redis
+## Model artifacts
 
-## Authentication
+Prediction artifacts are loaded lazily from `src/infrastructure/predictions`. The four `.pkl` files are deserialized only after their SHA-256 digests match the trusted `MODEL_ARTIFACT_SHA256` environment variable. Store the expected digests separately from the artifacts and provide them through your deployment secret/configuration system. Do not load pickle files from untrusted sources. The two CSV datasets are also required for predictions and should only contain reviewed model data.
 
-- JWT
+Example manifest shape:
+
+```json
+{
+  "vectorizador_tfidf.pkl": "<64-character-trusted-sha256>",
+  "matriz_secop.pkl": "<64-character-trusted-sha256>",
+  "modelo_prediccion_adjudicacion.pkl": "<64-character-trusted-sha256>",
+  "preprocesador_prediccion.pkl": "<64-character-trusted-sha256>"
+}
+```
 
 ## Observability
 
-- Prometheus
-- Grafana
-- Loki
+Application logs are structured JSON written to stdout/stderr for collection by the AWS log agent or container runtime. Metrics use AWS Embedded Metric Format and are written to application logs for CloudWatch extraction under the `MLViaAPI` namespace. The service records operation counters, latency samples, and error counters for database, cache, Celery, and model operations. No Prometheus, Grafana, or Loki service is required.
 
-## DevOps
+The runtime identity needs permission to publish logs to the configured CloudWatch log destination. EMF metrics are extracted from those logs; the application does not publish metrics through the CloudWatch API.
 
-- Docker
-- Docker Compose
-- GitHub Actions
+## API behavior
 
-## Testing
+- Register: `POST /api/v1/auth/register`
+- Login: `POST /api/v1/auth/login`
+- Create contract recommendations: `POST /api/v1/predictions/contracts`
+- Estimate contract probability: `POST /api/v1/predictions/probability`
+- List the authenticated user's predictions: `GET /api/v1/predictions`
+- Delete an owned prediction: `DELETE /api/v1/predictions/{prediction_id}`
 
-- Pytest
+Protected routes use bearer tokens. User input is validated with strict Pydantic schemas, duplicate accounts return `409`, invalid login returns `401`, and missing or non-owned predictions return `404`.
 
----
+## Tests
 
-# 📂 Project Structure
-
-```
-.
-├── src/
-│   ├── domain/
-│   ├── api/
-│   ├── infrastructure/
-│   └── use_cases/
-│
-├── tests/
-│
-├── alembic/
-│
-├── Dockerfile
-│
-├── prometheus/
-│
-├── grafana/
-│
-├── loki/
-│
-├── docker-compose.yml
-│
-├── requirements.txt
-│
-└── README.md
-```
-
----
-
-# 🚀 Getting Started
-
-## Clone repository
+Run the test suite with:
 
 ```bash
-git clone https://github.com/AndresPimentel-dev/ML-via-API.git
-
-cd ML-via-API
+python -m pytest
 ```
 
----
+Tests use an in-memory SQLite database, fake Redis, and deterministic Celery workers. They do not require AWS credentials or model artifacts.
 
-## Environment variables
+## Docker
 
-Create a `.env` file.
-
-Example:
-
-```env
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=password
-POSTGRES_DB=ml_api
-
-DATABASE_URL=postgresql://postgres:password@db:5432/ml_api
-
-SECRET_KEY=your_secret_key
-
-REDIS_URL=redis://redis:6379
-```
-
----
-
-## Run with Docker
+Build and run the image after supplying the required environment variables and model artifacts:
 
 ```bash
-docker compose up --build
+docker build -t ml-via-api .
+docker run --rm --env-file .env ml-via-api alembic upgrade head
+docker run --rm -p 8000:8000 --env-file .env ml-via-api
 ```
-
----
-
-## API Documentation
-
-Swagger UI
-
-```
-http://localhost:8000/docs
-```
-
-ReDoc
-
-```
-http://localhost:8000/redoc
-```
-
----
-
-# 📊 Monitoring
-
-The application includes complete observability.
-
-## Prometheus
-
-Collects application metrics.
-
-```
-http://localhost:9090
-```
-
----
-
-## Grafana
-
-Visualizes metrics and dashboards.
-
-```
-http://localhost:3000
-```
-
----
-
-## Loki
-
-Centralized log aggregation.
-
----
-
-# 🔐 Authentication
-
-Protected endpoints use JWT authentication.
-
-Workflow:
-
-```
-Login
-      │
-      ▼
-Generate JWT
-      │
-      ▼
-Authorization Header
-      │
-      ▼
-Protected Endpoint
-```
-
----
-
-# ⚙ Background Processing
-
-Long-running tasks are executed asynchronously using Celery workers connected to Redis.
-
-```
-Request
-   │
-   ▼
-FastAPI
-   │
-   ▼
-Redis Queue
-   │
-   ▼
-Celery Worker
-   │
-   ▼
-Result
-```
-
----
-
-# 🧪 Running Tests
-
-```bash
-pytest
-```
-
-or
-
-```bash
-pytest -v
-```
-
----
-
-# 🔄 Continuous Integration
-
-GitHub Actions automatically executes:
-
-- Code quality checks
-- Unit tests
-- Build validation
-
-Every Pull Request is validated before merging.
-
----
-
-# 📈 Why this project?
-
-This project was developed to demonstrate practical backend engineering skills, including:
-
-- Software Architecture
-- REST API Design
-- Authentication
-- Database Design
-- Background Processing
-- Monitoring
-- Logging
-- Docker
-- CI/CD
-- Automated Testing
-
-Rather than being a simple CRUD application, it aims to resemble the structure and tooling commonly found in production backend services.
-
----
-
-# 📌 Future Improvements
-
-- Request rate limiting
-- API versioning
-- Structured logging
-- Health checks
-- Kubernetes deployment
-- Distributed tracing with OpenTelemetry
-- Model version management
-- Prediction caching
-- Load testing
-
----
-
-# 👨‍💻 Author
-
-**Andrés Pimentel**
-
-Backend Developer focused on Python and FastAPI.
-
-GitHub:
-
-https://github.com/AndresPimentel-dev
-
----
-
-# ⭐ If you found this project interesting...
-
-Give the repository a ⭐ to support the project.

@@ -1,57 +1,62 @@
-from typing import Optional
-import inspect
 import json
+from typing import Any
 
+from src.domain.entities import ContractPredictionInput, PredictionResult, ProbabilityPredictionInput
 
-from src.domain.interfaces import PredictionRepositoryInterface, CeleryWorkersService, ILogger
+from src.domain.interfaces import CeleryWorkersService, ILogger, PredictionRepositoryInterface
 
 
 class PredictionService:
-    def __init__(self, celery_service:CeleryWorkersService,
-                 predict_repo: PredictionRepositoryInterface,
-                 logger: ILogger):
+    def __init__(
+        self,
+        celery_service: CeleryWorkersService,
+        predict_repo: PredictionRepositoryInterface,
+        logger: ILogger,
+    ) -> None:
         self.predict_repo = predict_repo
         self.celery_service = celery_service
         self.logger = logger
 
-    def get_contract(self, data: dict):
+    @staticmethod
+    def _serialize_result(result: Any) -> str:
+        if not isinstance(result, (dict, list)):
+            raise ValueError("The prediction provider must return a JSON object or list")
+        if isinstance(result, list) and not all(isinstance(item, dict) for item in result):
+            raise ValueError("Contract predictions must be a list of JSON objects")
+        return json.dumps(result, allow_nan=False)
+
+    def get_contract(self, data: ContractPredictionInput) -> PredictionResult:
         try:
-            self.logger.info(message="obteniendo contratos del modelo", model_used=data["model_used and version"],user_id=data["user_id"], company_description=data["prediction"])
-            prediction = self.celery_service.worker_contract_provider(company_description=data["prediction"])
-            actual_data = prediction.get() 
-            prediction_as_string = json.dumps(actual_data)
-            self.predict_repo.save_prediction_db(model_used=data["model_used and version"], prediction=prediction_as_string, user_id=data["user_id"])
-            return prediction_as_string
-        except Exception as e:
-            self.logger.error("fallo en proceso de obtener contrato", error=str(e), model_used=data["model_used and version"], user_id=data["user_id"], company_description=data["prediction"])
-            raise e
-    def get_probability_prediction(self, data: dict):
+            self.logger.info("Requesting contract recommendations", model_used=data.model_used, user_id=data.user_id)
+            task = self.celery_service.worker_contract_provider(data.company_description)
+            result = self._serialize_result(task.get())
+            return self.predict_repo.save_prediction_db(data.model_used, result, data.user_id)
+        except Exception as error:
+            self.logger.error("Contract prediction failed", error=str(error), user_id=data.user_id)
+            raise
+
+    def get_probability_prediction(self, data: ProbabilityPredictionInput) -> PredictionResult:
         try:
-            self.logger.info("obteniendo predicion del modelo", model_used=data["model_used and version"], user_id=data["user_id"], contract_name=data["contract"], budget=data["budget"])
-            prediction = self.celery_service.worker_probability_provider(contract_name=data["contract"], budget=data["budget"])
-            actual_data = prediction.get()
-            prediction_as_string = json.dumps(actual_data)
-            return self.predict_repo.save_prediction_db(model_used=data["model_used and version"], prediction=prediction_as_string, user_id=data["user_id"])
-        except Exception as e:
-            self.logger.error(message="fallo al obtener prediccion",error=str(e), model_used=data["model_used and version"], user_id=data["user_id"], contract_name=data["contract"], budget=data["budget"])
-            raise e
-    def consult_prediction(self, user_id: int):
+            self.logger.info("Requesting contract probability", model_used=data.model_used, user_id=data.user_id)
+            task = self.celery_service.worker_probability_provider(data.contract_name, data.budget)
+            result = self._serialize_result(task.get())
+            return self.predict_repo.save_prediction_db(data.model_used, result, data.user_id)
+        except Exception as error:
+            self.logger.error("Probability prediction failed", error=str(error), user_id=data.user_id)
+            raise
+
+    def consult_prediction(self, user_id: int) -> list[PredictionResult]:
         try:
-             self.logger.info(message="obteniendo prediccion de la db", user_id=user_id)
-             predictions = self.predict_repo.get_prediction_db(user_id)
-             if predictions is None:
-                 return None
-             return predictions
-        except Exception as e:
-            self.logger.error(message="error obteniendo prediccion de db", error=str(e), user_id=user_id)
-            raise e
-    def delete_prediction(self, prediction_id: int, owner_id: int):
+            self.logger.info("Loading user predictions", user_id=user_id)
+            return self.predict_repo.get_prediction_db(user_id)
+        except Exception as error:
+            self.logger.error("Loading predictions failed", error=str(error), user_id=user_id)
+            raise
+
+    def delete_prediction(self, prediction_id: int, owner_id: int) -> bool:
         try:
-            self.logger.info(message="borrando prediccion", prediction_id=prediction_id)
-            delete = self.predict_repo.delete_prediction_db(prediction_id, owner_id)
-            if delete is None:
-                return None
-            return delete
-        except Exception as e:
-            self.logger.error(message="error borrando predicion", error=str(e), prediction_id=prediction_id)
-            raise e
+            self.logger.info("Deleting prediction", prediction_id=prediction_id, user_id=owner_id)
+            return self.predict_repo.delete_prediction_db(prediction_id, owner_id)
+        except Exception as error:
+            self.logger.error("Deleting prediction failed", error=str(error), prediction_id=prediction_id)
+            raise

@@ -1,22 +1,32 @@
 from dataclasses import dataclass
-from typing import List, Optional
 
-@dataclass
+
+@dataclass(frozen=True)
 class User:
-    id: Optional[int]
+    id: int
     username: str
     email: str
     hashed_password: str
 
-@dataclass
-class InputProbabilityPrediction:
-    user_id = int
-    contract_name: str
-    user_budget: str
 
-@dataclass
+@dataclass(frozen=True)
+class ContractPredictionInput:
+    user_id: int
+    company_description: str
+    model_used: str
+
+
+@dataclass(frozen=True)
+class ProbabilityPredictionInput:
+    user_id: int
+    contract_name: str
+    budget: float
+    model_used: str
+
+
+@dataclass(frozen=True)
 class PredictionResult:
-    prediction_id: Optional[int]
-    user_input: str
-    model: str
-    ready_prediction: str
+    prediction_id: int
+    owner_id: int
+    model_used: str
+    prediction: str

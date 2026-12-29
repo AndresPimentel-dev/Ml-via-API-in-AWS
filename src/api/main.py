@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from src.infrastructure.metrics import metrics
 from src.api.routes import router
-app = FastAPI(title="prediction models via API")
-app.include_router(router=router)
+
+app = FastAPI(title="ML Inference API", version="1.0.0")
+app.include_router(router)
